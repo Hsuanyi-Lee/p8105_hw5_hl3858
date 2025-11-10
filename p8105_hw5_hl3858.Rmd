@@ -1,0 +1,254 @@
+---
+title: "p8105_hw5_hl3858"
+output:
+  github_document:
+    toc: true
+    toc_depth: 2
+always_allow_html: true
+editor_options:
+  chunk_output_type: console
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE, warning = FALSE, message = FALSE, fig.retina = 2, fig.path = "figs/"
+)
+
+library(tidyverse)
+library(broom)
+library(purrr)
+library(readr)
+library(janitor)
+```
+
+## Problem 0
+
+- This repo is an R Project using git and GitHub for reproducibility.
+- A single R Markdown file `p8105_hw5_hl3858.Rmd` renders to `github_document`.
+- Local data files are stored in the `data/` subdirectory and are accessed via **relative paths**.
+- Figures are saved to `figs/`.
+- The commit history reflects the working process.
+
+## Problem 1: Birthday problem
+We simulate the probability that at least two people in a group share a birthday, assuming 365 equally likely days and no leap years.
+
+```{r}
+# helper: simulate one group and check duplicate birthdays
+has_duplicate_birthday <- function(n_people) {
+  days <- sample(1:365, size = n_people, replace = TRUE)
+  any(duplicated(days))
+}
+
+set.seed(8105)
+
+# for group sizes 2 to 50, run 10000 sims each
+sizes <- 2:50
+n_sims <- 10000
+
+prob_df <- map_df(
+  sizes,
+  ~ tibble(
+    n = .x,
+    dup = replicate(n_sims, has_duplicate_birthday(.x))
+  )
+) |>
+  group_by(n) |>
+  summarize(prob = mean(dup), .groups = "drop")
+
+# plot
+ggplot(prob_df, aes(x = n, y = prob)) +
+  geom_line() +
+  geom_point() +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+  labs(
+    x = "Group size (n)",
+    y = "Probability of ≥1 shared birthday",
+    title = "Birthday problem simulation (10,000 reps per n)"
+  )
+```
+
+**Comment.** The probability rises quickly with group size, passing 50% around 23 people and approaching 100% as the group nears 50.
+
+## Problem 2: Power for a one-sample t-test
+
+We fix \(n=30\), \(\sigma=5\), simulate from \(x \sim \mathcal{N}(\mu, \sigma)\) for 5000 datasets per \(\mu\), test \(H_0:\mu=0\) at \(\alpha=0.05\), and summarize power and estimates.
+
+```{r}
+set.seed(8105)
+
+n <- 30
+sigma <- 5
+mu_vals <- 0:6
+n_datasets <- 5000
+
+# function to simulate one dataset and run t-test against mu=0
+simulate_one <- function(mu_true) {
+  x <- rnorm(n, mean = mu_true, sd = sigma)
+  tt <- t.test(x, mu = 0)
+  tibble(
+    mu_true = mu_true,
+    mu_hat  = mean(x),
+    p_value = tt$p.value
+  )
+}
+
+# simulate for all mu, many reps
+sim_res <- map_df(
+  mu_vals,
+  ~ map_dfr(1:n_datasets, \(i) simulate_one(.x))
+)
+
+# power by mu (proportion rejected)
+power_df <- sim_res |>
+  group_by(mu_true) |>
+  summarize(power = mean(p_value < 0.05), .groups = "drop")
+
+# average estimate overall and conditional on reject
+est_df <- sim_res |>
+  group_by(mu_true) |>
+  summarize(
+    mean_mu_hat_all   = mean(mu_hat),
+    mean_mu_hat_rej   = mean(mu_hat[p_value < 0.05]),
+    .groups = "drop"
+  )
+
+# plot: effect size vs power
+ggplot(power_df, aes(x = mu_true, y = power)) +
+  geom_line() +
+  geom_point() +
+  scale_x_continuous(breaks = mu_vals) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+  labs(
+    x = "True mean (mu)",
+    y = "Power (Pr reject H0)",
+    title = "Power increases with effect size (n = 30, sigma = 5, alpha = 0.05)"
+  )
+```
+
+**Describe effect size vs power.** As \(\mu\) increases away from 0, power increases monotonically; larger effects are more likely to be detected at fixed \(n\) and \(\sigma\).
+
+
+```{r}
+# plot: average mu_hat overall vs true mu, and conditional on rejection
+est_long <- est_df |>
+  pivot_longer(
+    cols = c(mean_mu_hat_all, mean_mu_hat_rej),
+    names_to = "which",
+    values_to = "mean_mu_hat"
+  ) |>
+  mutate(which = recode(which,
+                        mean_mu_hat_all = "All samples",
+                        mean_mu_hat_rej = "Rejected only"))
+
+ggplot(est_long, aes(x = mu_true, y = mean_mu_hat, group = which)) +
+  geom_line() +
+  geom_point() +
+  scale_x_continuous(breaks = mu_vals) +
+  labs(
+    x = "True mean (mu)",
+    y = "Average estimate (mu_hat)",
+    title = "Average estimates overall vs conditional on rejection",
+    subtitle = "Conditional averages are biased upward when selecting on significance"
+  )
+```
+
+**Is the conditional average equal to true \(\mu\)? Why?**  
+No. Conditioning on rejection (significant results) selects datasets with larger observed \(\hat\mu\) in absolute value, producing **selection (winner’s) bias**. The unconditional average tracks the true \(\mu\), but the conditional average among rejections is biased away from 0.
+
+## Problem 3: Homicides in 50 large U.S. cities
+
+We obtain the Washington Post homicide dataset, save it to `data/`, and use relative paths throughout.
+
+```{r}
+# path
+dir.create("data", showWarnings = FALSE)
+
+wp_url <- "https://raw.githubusercontent.com/washingtonpost/data-homicides/master/homicide-data.csv"
+wp_path <- "data/homicide-data.csv"
+
+if (!file.exists(wp_path)) {
+  download.file(wp_url, destfile = wp_path, mode = "wb")
+}
+
+hom_raw <- read_csv(wp_path, show_col_types = FALSE) |>
+  clean_names()
+
+# describe raw data
+glimpse(hom_raw)
+```
+
+**Raw data description.** Each row is a homicide victim with variables including `uid`, `reported_date`, `victim_last`, `victim_first`, `victim_race`, `victim_age`, `victim_sex`, `city`, `state`, `lat`, `lon`, and `disposition`. We will define “unsolved” as dispositions *Closed without arrest* or *Open/No arrest*.
+
+```{r}
+# create city_state and summarize
+hom <- hom_raw |>
+  mutate(
+    city_state = str_c(str_to_title(city), ", ", state),
+    unsolved = disposition %in% c("Closed without arrest", "Open/No arrest")
+  )
+
+city_summary <- hom |>
+  group_by(city_state) |>
+  summarize(
+    total = n(),
+    unsolved = sum(unsolved),
+    .groups = "drop"
+  )
+
+# Baltimore prop.test
+balti <- city_summary |>
+  filter(city_state == "Baltimore, MD")
+
+balti_test <- prop.test(balti$unsolved, balti$total)
+balti_tidy <- broom::tidy(balti_test)
+
+balti_est <- balti_tidy |>
+  transmute(
+    city_state = "Baltimore, MD",
+    prop = estimate,
+    conf_low = conf.low,
+    conf_high = conf.high
+  )
+
+balti_est
+```
+
+**Baltimore result.** The estimated unsolved proportion and 95% CI are shown above (from `prop.test` tidied via `broom::tidy`).
+
+```{r}
+# prop.test for all cities, tidy pipeline with purrr and list-cols
+all_tests <- hom |>
+  group_by(city_state) |>
+  summarize(
+    total = n(),
+    unsolved = sum(unsolved),
+    .groups = "drop"
+  ) |>
+  mutate(
+    test = map2(unsolved, total, ~ prop.test(.x, .y)),
+    tidied = map(test, broom::tidy)
+  ) |>
+  select(city_state, tidied) |>
+  unnest(tidied) |>
+  transmute(
+    city_state,
+    prop = estimate,
+    conf_low = conf.low,
+    conf_high = conf.high
+  )
+
+# order cities by unsolved proportion
+all_tests <- all_tests |>
+  arrange(prop) |>
+  mutate(city_state = factor(city_state, levels = city_state))
+
+# plot with CIs
+ggplot(all_tests, aes(x = prop, y = city_state)) +
+  geom_point() +
+  geom_errorbarh(aes(xmin = conf_low, xmax = conf_high), height = 0) +
+  labs(
+    x = "Proportion unsolved (95% CI)",
+    y = "City",
+    title = "Unsolved homicide proportions by city"
+  )
+```
